@@ -88,7 +88,7 @@ test('the plugin module is self-contained and exports the Cordis shape', () => {
   assert.equal(typeof apply, 'function');
 });
 
-test('apply registers twelve tools and one prompt section', () => {
+test('apply registers thirteen tools and one prompt section', () => {
   const ctx = createFakeContext();
   apply(ctx, { audit: false, persistState: false });
   assert.deepEqual(
@@ -104,6 +104,7 @@ test('apply registers twelve tools and one prompt section', () => {
       'bus_roles',
       'bus_send',
       'bus_spawn',
+      'bus_stop',
       'bus_task',
       'bus_threads',
     ],

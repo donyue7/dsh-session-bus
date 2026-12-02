@@ -283,6 +283,18 @@ v0.9 给 `bus_send` 加了 `when_busy`：
 - **按需求回顾**：`bus_read({ task })` 只读该需求的消息，`bus_find({ task })` 只在该需求碰过的会话里找，`bus_threads` 每行标出所属任务（`taskId` / `taskTitle` / `taskStatus`）。
 - 投递回执新增 `task: { taskId, title, status }`；审计记 `task`；`bus_task` 详情带 `acceptance` / `constraints` / `threadIds` / `last`。
 
+### 停止不再需要的工作（v1.1）
+
+消息是**协作式**的：对方只在两个步骤之间才读得到你的 `bus_send`。所以当需求被撤回、结果已经从别的路径拿到、或这次派活其实是重复的，光发一条「别做了」的消息是没用的——对方往往会把整个回合（连同里面所有工具调用）跑完，白烧 token 和时间。v1.1 加了 `bus_stop`，走的是 Host 真正能中止回合的唯一入口：
+
+- `bus_stop({ to, reason, task_id, drop_task: true })`：调用 Host 的 `sessionController.cancel({ sessionId })` **立即取消运行中的回合**，不再等它自然结束；
+- `reason` 会作为**静默 inbox 通知**（`[session-bus] stopped: …`，`mode: inbox`，不额外唤醒）留在对方收件箱，下一轮它读得到，不会接着补完被放弃的计划；
+- `drop_task: true` 把该需求标成 `dropped`，从「进行中」列表消失，避免任务卡继续把它当活；
+- 回执是诚实的：目标本来就空闲、Host 不支持 cancel、cancel 被拒绝，都会在 `note` 里说明，不会假装「已停止」；
+- 什么时候不用它：只是细节过时、方向要纠偏时发 `kind: "correction"`（对运行中的目标自动升级为 interrupt），别动辄取消整个回合。
+
+主会话的典型用法：拿到结果后 `bus_stop({ to: "<模块会话>", reason: "结果已由 X 路径拿到，本需求撤回", task_id, drop_task: true })`，然后向用户汇报。
+
 ### 权限：为什么推送会把目标会话提到调用方的等级
 
 DSH 的 Windows 沙箱有一个已知缺陷：`workspace-write` 会话里 `pwsh` 子进程起不来
@@ -334,6 +346,7 @@ DSH 的 Windows 沙箱有一个已知缺陷：`workspace-write` 会话里 `pwsh`
 | `bus_task` | **v0.8 任务账本 / v1.0 需求**：`create` 开任务（可带 `acceptance` 验收标准 / `constraints` 红线 / `session_id`）、`claim` 认领（→ `in_progress`）、`update` 报进度/`ready`（必须带 `evidence`）/`done`、`list` 看活动任务（`mine: true` 只看自己的）、`get` 看详情（含验收标准、约束、线程、最后交流）；每个进行中任务每轮以任务卡出现在执行会话里 |
 | `bus_attention` | **v0.8 结构化提问**：`ask` 一次一个问题 + 有界 `options` + `recommendation`，自动转发给主会话转述用户；`answer` 记录用户决定并让被阻塞任务恢复；`list` / `cancel` |
 | `bus_threads` | 列出你的会话线程与各自"欠谁一条回复"，替代反复 `bus_read` 猜进度；v0.6 起还给出线程 `state`、`peerRunning`、最后一条的 `lastMessageState`（queued/consumed/unknown）、`lastKind`、`lastPreview`、`lastAgeMinutes`；**v1.0：每行标出所属任务** |
+| `bus_stop` | **v1.1**：结束不再需要的工作——真正取消对方运行中的回合（`sessionController.cancel`），可选把需求标成 `dropped`，并把原因作为静默 inbox 通知留下；回执如实说明是否真的取消了 |
 | `bus_lease` | 为共享目录里的文件/目录 claim 一把写租约（默认 30 分钟自动过期）；与别的 Session 重叠时返回冲突列表，提示先协商而不是硬写；`force` 只在用户明确要求时用 |
 | `bus_release` | 释放自己的写租约（指定 `lease` 或全部）；完成编辑后立刻释放，让下一个写者进入 |
 | `bus_leases` | 列出当前有效写租约：谁、在哪个工作区、占了哪些路径、还剩多少分钟、是否自己；过期租约不再阻塞别人 |
@@ -437,12 +450,12 @@ Answer with the bus_send tool: bus_send({ to: "session-abc", message: "<your res
 
 ```powershell
 cd dsh-session-bus
-node --test test/envelope.test.mjs test/resolve.test.mjs test/bus.test.mjs test/find.test.mjs test/toolkit.test.mjs test/config.test.mjs test/threads.test.mjs test/plugin.test.mjs test/presentation.test.mjs test/leases.test.mjs test/coordination.test.mjs test/whenbusy.test.mjs test/read022.test.mjs test/task-v1.test.mjs
+node --test test/envelope.test.mjs test/resolve.test.mjs test/bus.test.mjs test/find.test.mjs test/toolkit.test.mjs test/config.test.mjs test/threads.test.mjs test/plugin.test.mjs test/presentation.test.mjs test/leases.test.mjs test/coordination.test.mjs test/whenbusy.test.mjs test/read022.test.mjs test/task-v1.test.mjs test/stop.test.mjs
 ```
 
 （Node 24 下 `node --test test/` 会因目录解析报 `MODULE_NOT_FOUND`，所以逐个列出文件。）
 
-193 个用例，全部不依赖 DSH 运行时（v1.0 新增任务层 / 信封任务戳 / 需求会话 / 按任务检索 / 任务卡注入用例；v0.6 新增 `max_hops` / `closing` / `new_thread` / `inbox` / `kind` / 线程状态等用例；v0.7 新增写租约与结构化 `payload` / `attachments` 用例；v0.8 新增角色 / 任务 / 提问账本用例；v0.9 新增忙时派生 worker 用例；v0.9.1 新增 DSH 0.2.2 转录读取兼容用例）：
+198 个用例，全部不依赖 DSH 运行时（v1.1 新增 `bus_stop` 取消/静默通知/关任务用例；v1.0 新增任务层 / 信封任务戳 / 需求会话 / 按任务检索 / 任务卡注入用例；v0.6 新增 `max_hops` / `closing` / `new_thread` / `inbox` / `kind` / 线程状态等用例；v0.7 新增写租约与结构化 `payload` / `attachments` 用例；v0.8 新增角色 / 任务 / 提问账本用例；v0.9 新增忙时派生 worker 用例；v0.9.1 新增 DSH 0.2.2 转录读取兼容用例）：
 
 - `test/envelope.test.mjs` —— 包头渲染/解析、多行正文、恶意输入；v0.6 的 `kind`/`closing` 元数据、
   收线信封省略回复指示、剩余跳数告警、queue 消息的"写入时间≠送达时间"提醒，以及 parse 往返；
@@ -485,6 +498,8 @@ node --test test/envelope.test.mjs test/resolve.test.mjs test/bus.test.mjs test/
   发送方唯一进行中任务的自动识别（两条则不猜）、`task_not_found`、`bus_spawn` 绑定需求与默认 spawn_key 复用、
   `bus_threads`/`bus_read`/`bus_find` 的任务过滤，以及 `agent/pre-step` 任务卡注入（无任务/非首步/已有卡片/
   拒绝回合都不注入、开发卡带验收标准与红线、主会话卡列所属需求、`taskCards: false` 关闭）。
+- `test/stop.test.mjs` —— v1.1 `bus_stop`：运行中的目标被真正 cancel、空闲目标如实报告「没有回合可取消」、
+  `drop_task` 把需求关成 `dropped`、原因以静默 inbox 通知投递（无原因则不投）、Host 没有 cancel 操作时给出 note。
 - `test/plugin.test.mjs` —— 用假宿主**完整挂载插件**并真的调用全部工具，同时断言
   工具返回值不包含未声明的字段（宿主会按 `additionalProperties: false` 严格校验工具输出）；
   并钉住 `persistState` 到构造选项 `persist` 的接线（关掉时一个账本字节都不落盘，默认仍写）。
@@ -512,7 +527,7 @@ node --test test/envelope.test.mjs test/resolve.test.mjs test/bus.test.mjs test/
 lib/index.js      Cordis 插件入口（name / inject / apply）
 lib/bus.js        核心：列举、寻址、投递、读取、新建；跳数跟踪与审计
 lib/coordination.js  v0.8 角色 / 任务 / 提问账本：main/dev 注册、任务状态机、attention 阻塞与解除
-lib/tools.js      十二个工具定义（原始 JSON Schema）
+lib/tools.js      十三个工具定义（原始 JSON Schema）
 lib/leases.js     写租约账本：路径归一化、冲突检测、过期清理
 lib/toolkit.js    零依赖的 defineTool：参数校验 + 按 output.schema 投影结果
 lib/envelope.js   消息包头渲染/解析
