@@ -47,6 +47,14 @@ test('delivery modes include the conclusion-safe interrupt and the silent inbox'
   assert.deepEqual(KIND_VALUES, ['task', 'conclusion', 'correction', 'question', 'notice', 'ack']);
 });
 
+test('notices and acknowledgements default to the quiet inbox mode', () => {
+  assert.equal(DEFAULT_CONFIG.noticeMode, 'inbox');
+  assert.equal(normalizeConfig({}).noticeMode, 'inbox');
+  for (const value of MODE_VALUES) assert.equal(normalizeConfig({ noticeMode: value }).noticeMode, value);
+  assert.equal(normalizeConfig({ noticeMode: 'parallel' }).noticeMode, 'inbox');
+  assert.equal(normalizeConfig({ noticeMode: true }).noticeMode, 'inbox');
+});
+
 test('the default hop budget fits a real question and answer', () => {
   assert.equal(DEFAULT_CONFIG.maxHops, 16);
   assert.equal(normalizeConfig({}).maxHops, 16);

@@ -139,6 +139,7 @@ Node 按**解析后的真实路径**缓存 ES 模块，所以宿主只会执行�
     whenBusyPreset: dev-session  # when_busy: "spawn" 派生 worker 时用的 agent 预设
     maxWorkers: 8                # 每个工作区同时存在的 worker 上限（0 = 不限，超出回落 queue）
     defaultMode: queue           # queue | steer | interrupt（结论插队）| inbox（静默投递不唤醒）
+    noticeMode: inbox            # kind=notice/ack 未显式指定 mode 时用的投递方式（默认 inbox 不唤醒）
     interruptReplies: true       # 回答对方消息或 kind=correction 时，若对方在跑则自动升级为 interrupt
     inboundPresentation: notice  # notice（左侧通知卡）| bubble（右侧用户气泡）
     deliveryTimeoutMs: 120000   # 单次投递预算
@@ -295,6 +296,22 @@ v0.9 给 `bus_send` 加了 `when_busy`：
 
 主会话的典型用法：拿到结果后 `bus_stop({ to: "<模块会话>", reason: "结果已由 X 路径拿到，本需求撤回", task_id, drop_task: true })`，然后向用户汇报。
 
+### 不重复唤醒：notice/ack 默认静默，同线程合并（v1.2）
+
+真实故障：开发会话把同一份只读定位结论先放进 `question`（等用户拍板），随即又发了一条 `kind: "notice"` 复述全文。
+主会话当时正忙，这条 notice 在队列里躺了 7 分钟；等用户选定方案、主会话已经把任务派回之后，notice 才投递，
+又把空闲的主会话拉起来跑了一整轮——只为读一段它已经看过的话。v1.2 从协议和提示词两层堵住这个浪费：
+
+- **`kind: "notice"` / `"ack"` 默认 `mode: "inbox"`**：它们不向对方要答案，所以默认只塞进对方信箱
+  （`agent.inject`），对方下次真正干活的回合自然读到，不会为一条进度单独起一轮。`noticeMode` 可改全局默认
+  （如 `queue` 恢复旧行为），单条发送显式传 `mode` 永远优先；宿主没有 `inject` 时回退为普通唤醒。
+- **同线程合并唤醒**：目标空闲、但信箱里已经有一条同发送者、同线程的未读消息（下一轮马上要起）时，
+  再发的消息用 `inject` 搭同一轮的车，回执 `injected: "coalesced"`，不再起第二个回合；换线程、带 `steer`
+  或信箱已清空时照常唤醒。
+- **提示词写死复用规则**：`question`/`attention` 里已写明的结论不得再补一条 `notice` 复述；完成的结果只发
+  一条 `conclusion`；`notice` 只用于「没有人在等答案」的进度，需要对方立刻行动就用 `conclusion`/`question`
+  或显式 `mode`。
+
 ### 权限：为什么推送会把目标会话提到调用方的等级
 
 DSH 的 Windows 沙箱有一个已知缺陷：`workspace-write` 会话里 `pwsh` 子进程起不来
@@ -450,12 +467,12 @@ Answer with the bus_send tool: bus_send({ to: "session-abc", message: "<your res
 
 ```powershell
 cd dsh-session-bus
-node --test test/envelope.test.mjs test/resolve.test.mjs test/bus.test.mjs test/find.test.mjs test/toolkit.test.mjs test/config.test.mjs test/threads.test.mjs test/plugin.test.mjs test/presentation.test.mjs test/leases.test.mjs test/coordination.test.mjs test/whenbusy.test.mjs test/read022.test.mjs test/task-v1.test.mjs test/stop.test.mjs
+node --test test/envelope.test.mjs test/resolve.test.mjs test/bus.test.mjs test/find.test.mjs test/toolkit.test.mjs test/config.test.mjs test/threads.test.mjs test/plugin.test.mjs test/presentation.test.mjs test/leases.test.mjs test/coordination.test.mjs test/whenbusy.test.mjs test/read022.test.mjs test/task-v1.test.mjs test/stop.test.mjs test/quiet.test.mjs
 ```
 
 （Node 24 下 `node --test test/` 会因目录解析报 `MODULE_NOT_FOUND`，所以逐个列出文件。）
 
-198 个用例，全部不依赖 DSH 运行时（v1.1 新增 `bus_stop` 取消/静默通知/关任务用例；v1.0 新增任务层 / 信封任务戳 / 需求会话 / 按任务检索 / 任务卡注入用例；v0.6 新增 `max_hops` / `closing` / `new_thread` / `inbox` / `kind` / 线程状态等用例；v0.7 新增写租约与结构化 `payload` / `attachments` 用例；v0.8 新增角色 / 任务 / 提问账本用例；v0.9 新增忙时派生 worker 用例；v0.9.1 新增 DSH 0.2.2 转录读取兼容用例）：
+207 个用例，全部不依赖 DSH 运行时（v1.2 新增 notice/ack 静默默认与同线程合并唤醒用例；v1.1 新增 `bus_stop` 取消/静默通知/关任务用例；v1.0 新增任务层 / 信封任务戳 / 需求会话 / 按任务检索 / 任务卡注入用例；v0.6 新增 `max_hops` / `closing` / `new_thread` / `inbox` / `kind` / 线程状态等用例；v0.7 新增写租约与结构化 `payload` / `attachments` 用例；v0.8 新增角色 / 任务 / 提问账本用例；v0.9 新增忙时派生 worker 用例；v0.9.1 新增 DSH 0.2.2 转录读取兼容用例）：
 
 - `test/envelope.test.mjs` —— 包头渲染/解析、多行正文、恶意输入；v0.6 的 `kind`/`closing` 元数据、
   收线信封省略回复指示、剩余跳数告警、queue 消息的"写入时间≠送达时间"提醒，以及 parse 往返；
@@ -500,6 +517,9 @@ node --test test/envelope.test.mjs test/resolve.test.mjs test/bus.test.mjs test/
   拒绝回合都不注入、开发卡带验收标准与红线、主会话卡列所属需求、`taskCards: false` 关闭）。
 - `test/stop.test.mjs` —— v1.1 `bus_stop`：运行中的目标被真正 cancel、空闲目标如实报告「没有回合可取消」、
   `drop_task` 把需求关成 `dropped`、原因以静默 inbox 通知投递（无原因则不投）、Host 没有 cancel 操作时给出 note。
+- `test/quiet.test.mjs` —— v1.2 不重复唤醒：`notice`/`ack` 默认 `inbox` 不唤醒空闲目标（落在 `nextStep`）、
+  无名消息仍唤醒、显式 `mode` 优先、`noticeMode` 可配置、宿主无 `inject` 时回退唤醒、
+  同发送者同线程的第二条消息在信箱尚有未读时 `coalesced` 搭车不二次唤醒、换线程与信箱清空后照常唤醒。
 - `test/plugin.test.mjs` —— 用假宿主**完整挂载插件**并真的调用全部工具，同时断言
   工具返回值不包含未声明的字段（宿主会按 `additionalProperties: false` 严格校验工具输出）；
   并钉住 `persistState` 到构造选项 `persist` 的接线（关掉时一个账本字节都不落盘，默认仍写）。
